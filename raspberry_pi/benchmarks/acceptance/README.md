@@ -55,3 +55,18 @@ python3 raspberry_pi/benchmarks/acceptance/monitor.py "$run/monitor" -- \
 - 验证导出像素、Mask和Tensor只在独立验证入口启用，计时中不启用这些导出。
 
 [正式验收数据与统计](../results/20261016_final_acceptance/README.md)保留100次原始延迟、资源序列、全部逐图验证结果及实际配置；[性能文档](../../docs/performance_optimization.md)记录正式前后对照。
+
+## Step 1 六阶段基线
+
+在树莓派 4B 的仓库根目录运行。输出目录须为新目录。最后一个可选参数用于已有的平铺验收图片目录，省略时从 `INPUT_REPO` 的数据集按清单取图。
+
+```bash
+bash raspberry_pi/benchmarks/acceptance/step1/run.sh \
+  "$ONNXRUNTIME_ROOT" "$MODEL" "$INPUT_REPO" "acceptance-output-step1-$(date +%Y%m%d_%H%M%S)"
+```
+
+脚本核对固定 15 张图片的 SHA-256，使用 `RelWithDebInfo` 和 `-fno-omit-frame-pointer` 编译，逐图比较原类、既有验收插桩与 Step 1 插桩。对比覆盖底板角点、Mask、透视图、检测框、类别、Tensor、绘制图与业务结果。任何差异会中止压测，逐图差异写入 `regression.txt`。
+
+同一进程创建一个 ORT Session，按固定顺序运行 20 次预热和 20 轮共 300 次正式样本。端到端从 `imread` 开始，测到内存中的预览和业务结果就绪。第三阶段包含输入 Tensor 封装，第六阶段汇总预览克隆、检测和规则叠加绘制及业务文本拼接。最后一张预览和业务结果在计时结束后写盘。阶段占比以端到端总耗时为分母，分位数采用 `(n-1)*q` 线性插值。`VmRSS` 与 `VmHWM` 在退出前、Session 仍存活时读取，以 MiB 输出。
+
+`baseline.txt` 为正式结果，`latency/` 保留逐次记录，`temperature_before.txt` 和 `temperature_after.txt` 保留正式压测前后温度与降频状态。`perf` 单独运行同一基准，成功时在 `perf_top10.txt` 保留按自耗时排列的前十条记录。失败细节记录在 `perf_record.txt` 或 `perf_report_errors.txt`，阶段基线继续使用普通运行的数据。

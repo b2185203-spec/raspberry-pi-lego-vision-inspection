@@ -21,3 +21,5 @@ foreach(target acceptance_benchmark acceptance_verify acceptance_verify_instrume
     target_compile_options(${target} PRIVATE -Wall -Wextra)
     set_target_properties(${target} PROPERTIES BUILD_RPATH "${ONNXRUNTIME_ROOT}/lib")
 endforeach()
+
+add_subdirectory(step1)
