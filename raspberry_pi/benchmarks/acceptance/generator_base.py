@@ -31,7 +31,12 @@ struct BenchmarkScope {
         result.total_ms=std::chrono::duration<double,std::milli>(end-start).count();
     }
 };''')
-replace('explicit YoloDetector(const std::string& model_path)', 'explicit YoloDetector(const std::string& model_path, const std::string& profile_prefix = "")')
+constructor = 'explicit YoloDetector(const std::string& model_path'
+if constructor + ', int intra_op_threads = 0)' in text:
+    replace(constructor + ', int intra_op_threads = 0)',
+            constructor + ', const std::string& profile_prefix = "", int intra_op_threads = 0)')
+else:
+    replace(constructor + ')', constructor + ', const std::string& profile_prefix = "")')
 replace('        session_ = std::make_unique<Ort::Session>(', '''        if (!profile_prefix.empty()) session_options_.EnableProfiling(profile_prefix.c_str());
         session_ = std::make_unique<Ort::Session>(''')
 replace('        input_name_ = input_name.get();', '''        input_name_ = input_name.get();

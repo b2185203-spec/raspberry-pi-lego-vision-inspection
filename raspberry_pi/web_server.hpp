@@ -8,7 +8,6 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -82,7 +81,7 @@ public:
     }
 
     bool run(
-        volatile std::sig_atomic_t& running
+        const std::atomic<bool>& running
     )
     {
         int server_socket = ::socket(
@@ -234,10 +233,18 @@ public:
 private:
     void handleClient(
         int client_socket,
-        volatile std::sig_atomic_t& running
+        const std::atomic<bool>& running
     )
     {
         char request_buffer[4096]{};
+
+        const timeval timeout{2, 0};
+        if (::setsockopt(client_socket, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0
+            || ::setsockopt(client_socket, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0)
+        {
+            ::close(client_socket);
+            return;
+        }
 
         ssize_t received = ::recv(
             client_socket,
@@ -330,7 +337,7 @@ private:
 
     void startVideoStream(
         int client_socket,
-        volatile std::sig_atomic_t& running
+        const std::atomic<bool>& running
     )
     {
         /*
@@ -1073,7 +1080,7 @@ private:
 
     void sendVideoStream(
         int client_socket,
-        volatile std::sig_atomic_t& running
+        const std::atomic<bool>& running
     )
     {
         timeval send_timeout{};

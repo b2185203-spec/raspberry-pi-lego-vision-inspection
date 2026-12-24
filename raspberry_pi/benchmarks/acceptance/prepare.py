@@ -19,7 +19,7 @@ s=replace(s,'        const float* output = output_tensors[0].GetTensorData<float
 p.write_text(s,encoding='utf-8')
 original=(source/'yolo_detector.hpp').read_text(encoding='utf-8')
 threads=2 if 'session_options_.SetIntraOpNumThreads(2);' in original else 0
-assert original.count('SetIntraOpNumThreads(')==(1 if threads else 0)
+assert original.count('SetIntraOpNumThreads(')==(1 if threads or 'SetIntraOpNumThreads(intra_op_threads);' in original else 0)
 assert 'ORT_ENABLE_EXTENDED' in original and 'SetExecutionMode' not in original and 'allow_spinning' not in original
 text=(here/'benchmark_base.cpp').read_text(encoding='utf-8')
 text=replace(text,'ORT_intra_op_threads=2\\n','ORT_intra_op_threads='+str(threads)+'\\n')

@@ -3,6 +3,7 @@ project(vision_acceptance LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(OpenCV REQUIRED)
+find_package(Threads REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." CACHE PATH "Production source root")
 set(ONNXRUNTIME_ROOT "" CACHE PATH "ONNX Runtime installation directory")
@@ -23,3 +24,4 @@ foreach(target acceptance_benchmark acceptance_verify acceptance_verify_instrume
 endforeach()
 
 add_subdirectory(step1)
+add_subdirectory(step4)

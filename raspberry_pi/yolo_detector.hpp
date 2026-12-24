@@ -25,7 +25,7 @@ struct DetectedObject
 class YoloDetector
 {
 public:
-    explicit YoloDetector(const std::string& model_path)
+    explicit YoloDetector(const std::string& model_path, int intra_op_threads = 0)
         : environment_(ORT_LOGGING_LEVEL_WARNING, "lego_yolo"),
           input_buffer_(3 * input_plane_size_)
     {
@@ -33,7 +33,10 @@ public:
             GraphOptimizationLevel::ORT_ENABLE_EXTENDED
         );
 
-        // Use ORT's default automatic intra-op thread count.
+        if (intra_op_threads > 0)
+        {
+            session_options_.SetIntraOpNumThreads(intra_op_threads);
+        }
 
         session_ = std::make_unique<Ort::Session>(
             environment_,
