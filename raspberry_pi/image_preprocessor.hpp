@@ -2,6 +2,7 @@
 
 #include <opencv2/opencv.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <string>
@@ -41,6 +42,10 @@ public:
     }
 
 private:
+    static constexpr double minimum_board_area_ratio = 0.15;
+    static constexpr int full_open_size = 31;
+    static constexpr int full_close_size = 49;
+
     static std::array<cv::Point2f, 4> orderCorners(
         const std::vector<cv::Point2f>& points
     )
@@ -85,31 +90,102 @@ private:
         return ordered;
     }
 
-    static cv::Mat makeBoardMask(const cv::Mat& image)
+    static cv::Mat thresholdBoardMask(const cv::Mat& image)
     {
         cv::Mat hsv;
         cv::cvtColor(image, hsv, cv::COLOR_BGR2HSV);
 
-        cv::Mat mask;
+        cv::Mat threshold;
         cv::inRange(
             hsv,
             cv::Scalar(0, 0, 35),
             cv::Scalar(179, 255, 170),
-            mask
+            threshold
         );
+        return threshold;
+    }
 
+    static void filterBoardMask(cv::Mat& mask, int open_size, int close_size)
+    {
         cv::Mat open_kernel = cv::getStructuringElement(
             cv::MORPH_ELLIPSE,
-            cv::Size(31, 31)
+            cv::Size(open_size, open_size)
         );
 
         cv::Mat close_kernel = cv::getStructuringElement(
             cv::MORPH_ELLIPSE,
-            cv::Size(49, 49)
+            cv::Size(close_size, close_size)
         );
 
         cv::morphologyEx(mask, mask, cv::MORPH_OPEN, open_kernel);
         cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, close_kernel);
+    }
+
+    static std::vector<std::vector<cv::Point>> externalContours(const cv::Mat& mask)
+    {
+        std::vector<std::vector<cv::Point>> contours;
+        cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+        return contours;
+    }
+
+    static cv::Rect refinementBounds(const cv::Mat& mask, cv::Rect bounds)
+    {
+        // 21×21 方核内接 31×31 椭圆核。腐蚀后再用能覆盖两次膨胀的
+        // 方核扩张，圈住完整形态学输出可能出现的区域。
+        constexpr int dilation_span = full_open_size + full_close_size - 1;
+        cv::Mat possible_foreground;
+        cv::erode(mask, possible_foreground, cv::Mat::ones(21, 21, CV_8U));
+        cv::dilate(possible_foreground, possible_foreground,
+                   cv::Mat::ones(dilation_span, dilation_span, CV_8U));
+        const double minimum_area = mask.total() * minimum_board_area_ratio;
+        for (const auto& contour : externalContours(possible_foreground))
+        {
+            const cv::Rect box = cv::boundingRect(contour);
+            if (box.area() >= minimum_area)
+            {
+                bounds |= box;
+            }
+        }
+        return bounds;
+    }
+
+    static cv::Mat makeBoardMask(const cv::Mat& image)
+    {
+        cv::Mat half;
+        cv::resize(image, half, cv::Size(), 0.5, 0.5, cv::INTER_AREA);
+        cv::Mat coarse_mask = thresholdBoardMask(half);
+        filterBoardMask(coarse_mask, 15, 25);
+
+        std::array<cv::Point2f, 4> coarse_corners;
+        const cv::Rect frame(0, 0, image.cols, image.rows);
+        cv::Rect coarse_bounds;
+        if (selectBoardCorners(externalContours(coarse_mask), half.size(), coarse_corners))
+        {
+            for (auto& corner : coarse_corners)
+            {
+                corner *= 2.0F;
+            }
+            coarse_bounds = cv::boundingRect(std::vector<cv::Point2f>(
+                coarse_corners.begin(), coarse_corners.end())) & frame;
+        }
+
+        cv::Mat mask = thresholdBoardMask(image);
+        const cv::Rect region = coarse_bounds.empty() ? frame : refinementBounds(mask, coarse_bounds);
+        // 开、闭运算各包含两次滤波，裁剪时保留它们的完整依赖范围。
+        constexpr int halo = full_open_size + full_close_size - 2;
+        const cv::Rect window = cv::Rect(region.x - halo, region.y - halo,
+                                        region.width + 2 * halo, region.height + 2 * halo) & frame;
+        if (window == frame)
+        {
+            filterBoardMask(mask, full_open_size, full_close_size);
+        }
+        else
+        {
+            cv::Mat refined = mask(window).clone();
+            filterBoardMask(refined, full_open_size, full_close_size);
+            mask.setTo(0);
+            refined(cv::Rect(region.tl() - window.tl(), region.size())).copyTo(mask(region));
+        }
 
         return mask;
     }
@@ -121,11 +197,20 @@ private:
         double& score
     )
     {
+        // 和差法在接近 45° 时可能将同一个点选入两个位置。
+        for (auto corner = corners.cbegin(); corner != corners.cend(); ++corner)
+        {
+            if (std::find(corners.cbegin(), corner, *corner) != corner)
+            {
+                return false;
+            }
+        }
+
         double area = cv::contourArea(contour);
         double image_area = image_size.width * image_size.height;
         double area_ratio = area / image_area;
 
-        if (area_ratio < 0.15 || area_ratio > 0.90)
+        if (area_ratio < minimum_board_area_ratio || area_ratio > 0.90)
         {
             return false;
         }
@@ -197,16 +282,21 @@ private:
         std::array<cv::Point2f, 4>& best_corners
     )
     {
+        if (image.cols < 2 || image.rows < 2)
+        {
+            return false;
+        }
+
         cv::Mat mask = makeBoardMask(image);
-        std::vector<std::vector<cv::Point>> contours;
+        return selectBoardCorners(externalContours(mask), image.size(), best_corners);
+    }
 
-        cv::findContours(
-            mask,
-            contours,
-            cv::RETR_EXTERNAL,
-            cv::CHAIN_APPROX_SIMPLE
-        );
-
+    static bool selectBoardCorners(
+        const std::vector<std::vector<cv::Point>>& contours,
+        const cv::Size& image_size,
+        std::array<cv::Point2f, 4>& best_corners
+    )
+    {
         double best_score = -1.0;
 
         for (const auto& contour : contours)
@@ -238,7 +328,7 @@ private:
                 scoreBoardContour(
                     contour,
                     corners,
-                    image.size(),
+                    image_size,
                     score
                 )
                 && score > best_score
@@ -265,7 +355,7 @@ private:
                     scoreBoardContour(
                         contour,
                         corners,
-                        image.size(),
+                        image_size,
                         score
                     )
                     && score > best_score
