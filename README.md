@@ -42,8 +42,8 @@ USB摄像头 / V4L2 → 灰色底板定位 → 800×800透视校正
 
 ## 核心工程实现
 
-- **C++模块划分**：`Camera`、`Ultrasonic`、`ImagePreprocessor`、`YoloDetector`、`PositionRules`和`WebServer`分别封装采集、硬件、视觉、推理、规则与展示，由主程序串联。
-- **采集与服务协同**：主线程负责测距、采集和检测，Web服务在独立线程运行；互斥锁保护共享帧和结果，原子标记与快照版本号管理截图请求。
+- **C++模块划分**：`Camera`、`Ultrasonic`、`ImagePreprocessor`、`YoloDetector`、`PositionRules`和`WebServer`分别封装采集、硬件、视觉、推理、规则与展示，由主程序协调。
+- **采集与服务协同**由采集与底板处理线程、推理与规则线程、Web 线程分工完成。主线程管理退出，有界队列传递校正结果。
 - **底板视觉处理**：HSV阈值分割、椭圆核开闭运算、轮廓与四角点定位、透视变换，将底板统一到800×800，保持校正后的画面方向。
 - **推理执行与结果映射**：Session初始化一次并跨帧复用；完成640×640 Letterbox、归一化、ORT Run、输出解码、NMS及检测框坐标还原。
 - **业务与硬件衔接**：libgpiod读取超声波Echo脉宽并控制Trig，距离阈值触发检测；位置规则输出缺失/位置错误判断，HTTP接口提供状态、截图和检测结果。
@@ -51,25 +51,41 @@ USB摄像头 / V4L2 → 灰色底板定位 → 800×800透视校正
 
 ## 性能优化与离线验收
 
-2026-10-16正式验收中，取消显式ORT 2线程设置，使用默认自动线程配置；保留Extended图优化、默认自旋、Sequential及CPU EP。模型保持FP32和640×640输入，预处理、形态学核及业务规则不变。
+**正式部署使用 Step 4 的 FP32 流水线。** 默认 ORT 自动线程、队列容量 1，满时丢弃最旧帧。Step 5 的混合精度模型只用于离线实验。下表来自树莓派 4B 真机，所有已验收版本的 15 张固定图片均通过等价性回归。
 
-测试设备为Raspberry Pi 4B（4核Cortex-A72），Debian 13.4，ORT 1.26.0，OpenCV 4.10.0。固定15张图片，每进程只创建一次Session，预热20次，正式总计100次。
+| 阶段 | 本地提交 | 本轮结果 |
+|---|---|---|
+| Step 1 六阶段基线 | `751558a` | 串行端到端均值 917.876 ms，P99 942.084 ms |
+| Step 2-1 半尺度粗定位与原图精定位 | `56744af` | 底板 424.451 ms，串行均值 894.544 ms |
+| Step 2-2 缓冲复用与循环融合 | `5d66700` | ASan 通过，预处理 6.674 ms，串行均值 876.368 ms |
+| Step 3 NEON | `ac39d5d` | 归一化微基准 1.750 ms，完整预处理 4.928 ms，串行均值 874.020 ms |
+| Step 4 线程与队列 | `e1743c5` | 3 线程不绑核、队满等待时 1.772 FPS。容量 1 丢旧帧时 1.720 FPS、P99 1703.332 ms |
+| Step 5 选择性 QDQ | `d600850` | 同组对照 ORT 528.106 → 511.069 ms，FP32 1.844 FPS、混合精度 1.906 FPS |
 
-| 平均延迟 | 原显式2线程 | 默认自动线程 | 降低比例 |
-|---|---:|---:|---:|
-| ORT推理 | 608.09ms | 443.75ms | 27.03% |
-| 离线完整流程 | 1080.76ms | 917.52ms | 15.10% |
+每组预热 20 次，常规正式测试 300 次。Step 4 丢帧实验每组提交 450 帧。流水线延迟包含排队，不能直接与串行时间对比。所有数据均为离线处理，不含相机采集、超声波等待和 Web 传输。
 
-离线完整流程包含图片读取、底板定位与透视校正、YOLO预处理/推理/后处理、位置规则及结果绘制。上述数据不包含真实相机采集、超声波触发和Web传输，不代表硬件联动时延。
+全图量化曾导致 15 张图均无检测结果。通过回归的混合方案只量化 P3 分类分支的 3/64 个卷积，模型缩小 1.61%。校准集包含验收图，且第二组运行时触发软温度限制，因此这轮结果不足以证明稳定加速或新场景精度。
 
-15张图片的底板Mask、角点、透视图、检测框、类别及最终业务判断一致，原始FP32输出Tensor在验收误差阈值内一致。正式C++目标编译成功，离线输出一致性验证通过。
+- [完整报告与各阶段结论](FINAL_REPORT.md#优化结论)
+- [16 组延迟、吞吐、阶段占比、内存和温控](FINAL_REPORT.md#完整数据)
+- [2026 年 10 月历史性能分析](raspberry_pi/docs/performance_optimization.md) · [历史 100 次验收数据](raspberry_pi/benchmarks/results/20261016_final_acceptance/README.md)
 
-默认自动线程配置降低了本轮延迟，同时增加了CPU占用与最高采样温度。资源指标、参数对照、节点耗时和统计口径保留在详细文档中：
+## 离线复现
 
-- [性能优化、两轮参数对照与正式复测](raspberry_pi/docs/performance_optimization.md)
-- [最终验收报告与优化提交](FINAL_REPORT.md)
-- [正式验收原始CSV与一致性记录](raspberry_pi/benchmarks/results/20261016_final_acceptance/README.md)
-- [独立离线Benchmark及复现命令](raspberry_pi/benchmarks/acceptance/README.md)
+在具有完整本地提交历史、模型及数据集的树莓派仓库根目录执行。先查看[依赖、校验值和完整脚本](FINAL_REPORT.md#一键复现)。以下命令从报告中提取 Bash 脚本，依次运行 Step 1–5 的验收版本。每次创建独立输出目录，回归失败即停止。无需接入相机。
+
+```bash
+set -euo pipefail
+export ORT="$HOME/onnxruntime-linux-aarch64-1.26.0"
+export MODEL="$PWD/models/lego_yolov8n_manual.onnx"
+asan="$HOME/step2-2-fused-kyD9fi/asan-bookworm/extracted/usr/lib/aarch64-linux-gnu"
+if [[ -f "$asan/libasan.so.8" ]]; then export STEP22_ASAN_LIBRARY_PATH="$asan"; fi
+script=$(mktemp)
+sed -n '/^<!-- replay-start -->$/,/^<!-- replay-end -->$/p' FINAL_REPORT.md | sed '1,2d;$d' | sed '$d' > "$script"
+grep -qx '#!/usr/bin/env bash' "$script"
+bash -n "$script"
+bash "$script"
+```
 
 ## 编译与运行
 
@@ -79,12 +95,13 @@ USB摄像头 / V4L2 → 灰色底板定位 → 800×800透视校正
 
 ```bash
 cd raspberry_pi
-cmake -S . -B build -DONNXRUNTIME_ROOT=/path/to/onnxruntime
-cmake --build build -j2
-./build/gpio_test ../models/lego_yolov8n_manual.onnx
+cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS=-fno-omit-frame-pointer \
+    -DONNXRUNTIME_ROOT="$HOME/onnxruntime-linux-aarch64-1.26.0"
+cmake --build build --target gpio_test -j2
+./build/gpio_test ../models/lego_yolov8n_manual.onnx 0 1
 ```
 
-第一个参数为模型路径；省略时默认读取 `../models/lego_yolov8n_manual.onnx`。
+三个参数依次为 FP32 模型路径、ORT 线程数（0 自动，1–4 显式设置）、队列容量（1 或 2）。示例使用默认值。
 运行用户需要访问 `/dev/video0` 和 `/dev/gpiochip0`。当前源码使用GPIO line offset 23/24作为Trig/Echo，并对摄像头帧顺时针旋转90°。
 
 浏览器访问：
@@ -93,7 +110,7 @@ cmake --build build -j2
 http://树莓派IP:8080
 ```
 
-离线验收入口与正式硬件程序分开运行，具体命令见上方Benchmark文档。
+离线验收入口与正式硬件程序分开运行，具体命令见[离线复现](#离线复现)。
 
 ## 仓库导航
 
