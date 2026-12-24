@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -22,7 +23,8 @@ class YoloDetector
 {
 public:
     explicit YoloDetector(const std::string& model_path)
-        : environment_(ORT_LOGGING_LEVEL_WARNING, "lego_yolo")
+        : environment_(ORT_LOGGING_LEVEL_WARNING, "lego_yolo"),
+          input_buffer_(3 * input_plane_size_)
     {
         session_options_.SetGraphOptimizationLevel(
             GraphOptimizationLevel::ORT_ENABLE_EXTENDED
@@ -67,8 +69,8 @@ public:
         preview = image.clone();
 
         float scale = std::min(
-            640.0F / image.cols,
-            640.0F / image.rows
+            static_cast<float>(input_size_) / image.cols,
+            static_cast<float>(input_size_) / image.rows
         );
 
         int resized_width = static_cast<int>(
@@ -78,8 +80,8 @@ public:
             image.rows * scale
         );
 
-        int pad_x = (640 - resized_width) / 2;
-        int pad_y = (640 - resized_height) / 2;
+        int pad_x = (input_size_ - resized_width) / 2;
+        int pad_y = (input_size_ - resized_height) / 2;
 
         cv::Mat resized;
         cv::resize(
@@ -93,27 +95,47 @@ public:
             resized,
             letterbox,
             pad_y,
-            640 - resized_height - pad_y,
+            input_size_ - resized_height - pad_y,
             pad_x,
-            640 - resized_width - pad_x,
+            input_size_ - resized_width - pad_x,
             cv::BORDER_CONSTANT,
             cv::Scalar(114, 114, 114)
         );
 
-        cv::Mat blob = cv::dnn::blobFromImage(
-            letterbox,
-            1.0 / 255.0,
-            cv::Size(640, 640),
-            cv::Scalar(),
-            true,
-            false
-        );
+        float* input = input_buffer_.data();
+        std::size_t input_count = input_buffer_.size();
+        cv::Mat compatibility_blob;
+        if (letterbox.type() == CV_8UC3 && letterbox.isContinuous())
+        {
+            constexpr float normalization = 1.0F / 255.0F;
+            const auto* pixels = letterbox.ptr<cv::Vec3b>();
+            float* red = input;
+            float* green = red + input_plane_size_;
+            float* blue = green + input_plane_size_;
+            for (std::size_t i = 0; i < input_plane_size_; ++i)
+            {
+                const cv::Vec3b& bgr = pixels[i];
+                red[i] = bgr[2] * normalization;
+                green[i] = bgr[1] * normalization;
+                blue[i] = bgr[0] * normalization;
+            }
+        }
+        else
+        {
+            // 兼容原入口可接收的其他图像类型。
+            compatibility_blob = cv::dnn::blobFromImage(
+                letterbox, 1.0 / 255.0, cv::Size(input_size_, input_size_),
+                cv::Scalar(), true, false
+            );
+            input = compatibility_blob.ptr<float>();
+            input_count = compatibility_blob.total();
+        }
 
         std::array<int64_t, 4> input_shape{
             1,
             3,
-            640,
-            640
+            input_size_,
+            input_size_
         };
 
         Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(
@@ -123,8 +145,8 @@ public:
 
         Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
             memory,
-            blob.ptr<float>(),
-            blob.total(),
+            input,
+            input_count,
             input_shape.data(),
             input_shape.size()
         );
@@ -304,4 +326,8 @@ private:
     std::unique_ptr<Ort::Session> session_;
     std::string input_name_;
     std::string output_name_;
+
+    static constexpr int input_size_ = 640;
+    static constexpr std::size_t input_plane_size_ = input_size_ * input_size_;
+    std::vector<float> input_buffer_;
 };
