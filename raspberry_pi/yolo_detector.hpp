@@ -6,10 +6,13 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include "input_normalization.hpp"
 
 struct DetectedObject
 {
@@ -107,18 +110,7 @@ public:
         cv::Mat compatibility_blob;
         if (letterbox.type() == CV_8UC3 && letterbox.isContinuous())
         {
-            constexpr float normalization = 1.0F / 255.0F;
-            const auto* pixels = letterbox.ptr<cv::Vec3b>();
-            float* red = input;
-            float* green = red + input_plane_size_;
-            float* blue = green + input_plane_size_;
-            for (std::size_t i = 0; i < input_plane_size_; ++i)
-            {
-                const cv::Vec3b& bgr = pixels[i];
-                red[i] = bgr[2] * normalization;
-                green[i] = bgr[1] * normalization;
-                blue[i] = bgr[0] * normalization;
-            }
+            input_normalization::normalize(letterbox.ptr<std::uint8_t>(), input_plane_size_, input);
         }
         else
         {
